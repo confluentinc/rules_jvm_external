@@ -18,6 +18,17 @@ java_binary(
     ],
 )
 
+java_binary(
+    name = "WriteJdeps",
+    srcs = ["WriteJdeps.java"],
+    # Disable perfdata to avoid warning on Linux hosts (https://github.com/bazelbuild/bazel/issues/3236)
+    jvm_flags = ["-XX:-UsePerfData"],
+    main_class = "com.github.bazelbuild.rules_jvm_external.jar.WriteJdeps",
+    visibility = [
+        "//visibility:public",
+    ],
+)
+
 java_library(
     name = "IndexJar-lib",
     srcs = [
@@ -70,6 +81,10 @@ java_binary(
         "//visibility:public",
     ],
     deps = [
+        artifact(
+            "com.google.code.gson:gson",
+            repository_name = "rules_jvm_external_deps",
+        ),
         "//private/tools/java/com/github/bazelbuild/rules_jvm_external",
         "//private/tools/java/com/github/bazelbuild/rules_jvm_external/zip",
     ],

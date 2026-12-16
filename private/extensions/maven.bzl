@@ -21,6 +21,7 @@ load("//private/rules:coursier.bzl", "DEFAULT_AAR_IMPORT_LABEL", "coursier_fetch
 load("//private/rules:unpinned_maven_pin_command_alias.bzl", "unpinned_maven_pin_command_alias")
 load("//private/rules:v1_lock_file.bzl", "v1_lock_file")
 load("//private/rules:v3_lock_file.bzl", "v2_lock_file", "v3_lock_file")
+load("//private/rules:v4_lock_file.bzl", "v4_lock_file")
 load(":download_pinned_deps.bzl", "download_pinned_deps")
 
 DEFAULT_REPOSITORIES = [
@@ -155,6 +156,7 @@ amend_artifact = tag_class(
     attrs = {
         "name": attr.string(default = DEFAULT_NAME),
         "coordinates": attr.string(doc = "Coordinates of the artifact to amend. Only `group:artifact` are used for matching.", mandatory = True),
+        "packaging": attr.string(),
         "force_version": attr.string(values = ["on", "off", "true", "false", ""], default = ""),
         "neverlink": attr.string(values = ["on", "off", "true", "false", ""], default = ""),
         "testonly": attr.string(values = ["on", "off", "true", "false", ""], default = ""),
@@ -227,7 +229,7 @@ def _amend_artifact(original_artifact, amend):
         group = original_artifact.group,
         artifact = original_artifact.artifact,
         version = getattr(original_artifact, "version", None),
-        packaging = getattr(original_artifact, "packaging", None),
+        packaging = amend.packaging or getattr(original_artifact, "packaging", None),
         classifier = getattr(original_artifact, "classifier", None),
         force_version = _get_tri_state_bool(amend.force_version, getattr(original_artifact, "force_version", None)),
         neverlink = _get_tri_state_bool(amend.neverlink, getattr(original_artifact, "neverlink", None)),
@@ -265,6 +267,18 @@ def apply_amendment(amend, artifacts, boms):
                 amended = True
     return amended
 
+def _parse_gradle_version(version):
+    if type(version) == "string":
+        return version, False
+    if type(version) == "dict":
+        for key in ("reject", "rejectAll", "rejects"):
+            if key in version:
+                fail("Unsupported Gradle version rejection '%s' in %s" % (key, version))
+        for key in ("strictly", "require", "prefer"):
+            if key in version:
+                return version[key], key == "strictly"
+    fail("Unsupported Gradle version constraint:", version)
+
 def process_gradle_versions_file(parsed, bom_modules):
     artifacts = []
     boms = []
@@ -272,6 +286,7 @@ def process_gradle_versions_file(parsed, bom_modules):
     for alias, value in parsed.get("libraries", {}).items():
         # Handle different dependency declaration formats
         coords = None
+        force_version = False
 
         # Case 1: Simple string notation: "group:artifact:version"
         if type(value) == "string":
@@ -290,23 +305,17 @@ def process_gradle_versions_file(parsed, bom_modules):
                 fail("Library '%s' must have either 'module' or both 'group' and 'name' keys" % alias)
 
             # Handle version (applies to both module and group+name formats)
-            if "version.ref" in value.keys():
-                version = parsed.get("versions", {}).get(value["version.ref"])
-                if not version:
-                    fail("Unable to resolve version.ref %s" % value["version.ref"])
+            if "version.ref" in value or "version" in value:
+                raw_version = value.get("version", "")
+                version_ref = value.get("version.ref")
+                if type(raw_version) == "dict":
+                    version_ref = raw_version.get("ref", version_ref)
+                if version_ref:
+                    raw_version = parsed.get("versions", {}).get(version_ref)
+                    if not raw_version:
+                        fail("Unable to resolve version.ref %s" % version_ref)
+                version, force_version = _parse_gradle_version(raw_version)
                 coords += ":%s" % version
-            elif "version" in value.keys():
-                raw_version = value["version"]
-                if type(raw_version) == "string":
-                    coords += ":%s" % value["version"]
-                elif type(raw_version) == "dict":
-                    version_ref = raw_version.get("ref", None)
-                    if not version_ref:
-                        fail("Unable to find version ref in", value)
-                    version = parsed.get("versions", {}).get(version_ref)
-                    if not version:
-                        fail("Unable to resolve version ref", value)
-                    coords += ":%s" % version
 
             # Handle packaging (e.g., "aar" for Android libraries)
             # Note: Gradle uses "package" but we'll check common variants
@@ -322,11 +331,13 @@ def process_gradle_versions_file(parsed, bom_modules):
 
         is_bom = type(value) == "dict" and value.get("is_bom", "false").lower() == "true"
 
-        if is_bom or module_id in bom_modules:
-            boms.append(unpack_coordinates(coords))
-        else:
-            artifact = unpack_coordinates(coords)
+        artifact = unpack_coordinates(coords)
+        if force_version:
+            artifact = struct(**(remove_empty_fields(artifact) | {"force_version": True}))
 
+        if is_bom or module_id in bom_modules:
+            boms.append(artifact)
+        else:
             if type(value) == "dict":
                 artifact_dict = {
                     "group": artifact.group,
@@ -339,8 +350,8 @@ def process_gradle_versions_file(parsed, bom_modules):
                     artifact_dict["classifier"] = value["classifier"]
                 if "exclusions" in value.keys():
                     artifact_dict["exclusions"] = _add_exclusions(json.decode(value["exclusions"].replace("'", '"')))
-                if "force_version" in value.keys():
-                    artifact_dict["force_version"] = (value["force_version"].lower() == "true")
+                if force_version or "force_version" in value:
+                    artifact_dict["force_version"] = force_version or value["force_version"].lower() == "true"
                 artifact = struct(**artifact_dict)
 
             artifacts.append(artifact)
@@ -379,7 +390,7 @@ def _process_module_tags(mctx):
         for from_toml_tag in mod.tags.from_toml:
             repo = target_repos.get(from_toml_tag.name, {})
 
-            content = mctx.read(mctx.path(from_toml_tag.libs_versions_toml))
+            content = mctx.read(from_toml_tag.libs_versions_toml)
             parsed = toml.decode(content)
 
             (new_artifacts, new_boms) = process_gradle_versions_file(parsed, from_toml_tag.bom_modules)
@@ -710,7 +721,7 @@ def maven_impl(mctx):
             compat_repos.extend(seen)
 
         if repo.get("lock_file"):
-            lock_file_content = mctx.read(mctx.path(repo.get("lock_file")))
+            lock_file_content = mctx.read(repo.get("lock_file"))
 
             if not len(lock_file_content) or contains_git_conflict_markers(repo["lock_file"], lock_file_content):
                 lock_file = {
@@ -722,7 +733,10 @@ def maven_impl(mctx):
             else:
                 lock_file = json.decode(lock_file_content)
 
-            if v3_lock_file.is_valid_lock_file(lock_file):
+            if v4_lock_file.is_valid_lock_file(lock_file):
+                artifacts = v4_lock_file.get_artifacts(lock_file)
+                importer = v4_lock_file
+            elif v3_lock_file.is_valid_lock_file(lock_file):
                 artifacts = v3_lock_file.get_artifacts(lock_file)
                 importer = v3_lock_file
             elif v2_lock_file.is_valid_lock_file(lock_file):
@@ -732,7 +746,7 @@ def maven_impl(mctx):
                 artifacts = v1_lock_file.get_artifacts(lock_file)
                 importer = v1_lock_file
             else:
-                fail("Unable to determine lock file version: %s" % repo.get("lock_file"))
+                fail("Unable to determine lock file version: %s. Regenerate it with your repin command." % repo.get("lock_file"))
 
             created = download_pinned_deps(mctx = mctx, artifacts = artifacts, http_files = http_files, has_m2local = importer.has_m2local(lock_file))
             existing_repos.extend(created)
@@ -745,6 +759,9 @@ def maven_impl(mctx):
                 artifacts = artifacts_json,
                 fetch_sources = repo.get("fetch_sources"),
                 fetch_javadoc = repo.get("fetch_javadoc"),
+                ignore_empty_files = repo.get("ignore_empty_files"),
+                version_conflict_policy = repo.get("version_conflict_policy"),
+                additional_coursier_options = repo.get("additional_coursier_options"),
                 resolver = repo.get("resolver", _DEFAULT_RESOLVER),
                 resolver_extra_dependencies = repo.get("resolver_extra_dependencies", []),
                 generate_compat_repositories = False,
