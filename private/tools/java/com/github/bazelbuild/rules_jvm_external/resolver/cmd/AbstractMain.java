@@ -30,6 +30,7 @@ import com.github.bazelbuild.rules_jvm_external.resolver.events.LogEvent;
 import com.github.bazelbuild.rules_jvm_external.resolver.events.PhaseEvent;
 import com.github.bazelbuild.rules_jvm_external.resolver.lockfile.DependencyIndex;
 import com.github.bazelbuild.rules_jvm_external.resolver.lockfile.V3LockFile;
+import com.github.bazelbuild.rules_jvm_external.resolver.lockfile.V4LockFile;
 import com.github.bazelbuild.rules_jvm_external.resolver.netrc.Netrc;
 import com.github.bazelbuild.rules_jvm_external.resolver.remote.DownloadResult;
 import com.github.bazelbuild.rules_jvm_external.resolver.DependencyMetadata;
@@ -296,11 +297,7 @@ public abstract class AbstractMain {
 
     listener.close();
 
-    // If a dependency index is being generated, we can omit packages from the lock file
-    // since that information is available in the index file
-    boolean includePackages = config.getDependencyIndexOutput() == null;
-    Map<String, Object> rendered =
-        new V3LockFile(request.getRepositories(), infos, conflicts, includePackages).render();
+    Map<String, Object> rendered = new V3LockFile(request.getRepositories(), infos, conflicts).render();
 
     Map<Object, Object> toReturn = new TreeMap<>(rendered);
     // We don't need this, and having it will cause problems
@@ -315,7 +312,10 @@ public abstract class AbstractMain {
     }
 
     String converted =
-        new GsonBuilder().setPrettyPrinting().serializeNulls().create().toJson(toReturn) + "\n";
+        config.getInputMetadata() == null
+            ? new GsonBuilder().setPrettyPrinting().serializeNulls().create().toJson(toReturn)
+                + "\n"
+            : V4LockFile.render(rendered, config.getInputMetadata());
 
     try (OutputStream os = output == null ? System.out : Files.newOutputStream(output);
         BufferedOutputStream bos = new BufferedOutputStream(os)) {

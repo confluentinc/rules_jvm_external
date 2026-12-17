@@ -42,6 +42,7 @@ public class ResolverConfig {
   private final Path output;
   private final Path dependencyIndexOutput;
   private final Map<String, Integer> inputHash;
+  private final Map<String, Object> inputMetadata;
   private final int maxThreads;
 
   public ResolverConfig(EventListener listener, String... args) throws IOException {
@@ -55,6 +56,7 @@ public class ResolverConfig {
     Path output = null;
     Path dependencyIndexOutput = null;
     Path inputHashPath = null;
+    Path inputMetadataPath = null;
 
     if (System.getenv("RJE_MAX_THREADS") != null) {
       maxThreads = Integer.parseInt(System.getenv("RJE_MAX_THREADS"));
@@ -79,6 +81,11 @@ public class ResolverConfig {
         case "--bom":
           i++;
           request.addBom(args[i]);
+          break;
+
+        case "--input-metadata-path":
+          i++;
+          inputMetadataPath = Paths.get(args[i]);
           break;
 
         case "--input-hash-path":
@@ -153,20 +160,12 @@ public class ResolverConfig {
           .getBoms()
           .forEach(
               art -> {
-                StringBuilder coords =
-                    new StringBuilder()
-                        .append(art.getGroupId())
-                        .append(":")
-                        .append(art.getArtifactId())
-                        .append(":")
-                        .append("pom")
-                        .append(":")
-                        .append(art.getVersion());
+                Coordinates coords =
+                    new Coordinates(
+                        art.getGroupId(), art.getArtifactId(), "pom", "", art.getVersion());
                 request.addBom(
-                    coords.toString(),
-                    art.getExclusions().stream()
-                        .map(c -> c.getGroupId() + ":" + c.getArtifactId())
-                        .toArray(String[]::new));
+                    new com.github.bazelbuild.rules_jvm_external.resolver.Artifact(
+                        coords, art.getExclusions(), art.isForceVersion()));
               });
 
       config
@@ -182,10 +181,21 @@ public class ResolverConfig {
                         art.getVersion());
                 com.github.bazelbuild.rules_jvm_external.resolver.Artifact artifact =
                     new com.github.bazelbuild.rules_jvm_external.resolver.Artifact(
-                        coords, art.getExclusions(), art.isForceVersion());
+                        coords,
+                        art.getExclusions(),
+                        art.isForceVersion(),
+                        art.isPackagingExplicit());
                 request.addArtifact(artifact);
               });
     }
+
+    this.inputMetadata =
+        inputMetadataPath == null
+            ? null
+            : new Gson()
+                .fromJson(
+                    Files.readString(inputMetadataPath),
+                    new TypeToken<Map<String, Object>>() {}.getType());
 
     if (inputHashPath != null) {
       String rawJson = Files.readString(inputHashPath);
@@ -226,6 +236,10 @@ public class ResolverConfig {
 
   public int getMaxThreads() {
     return maxThreads;
+  }
+
+  public Map<String, Object> getInputMetadata() {
+    return inputMetadata;
   }
 
   public Map<String, Integer> getInputHash() {

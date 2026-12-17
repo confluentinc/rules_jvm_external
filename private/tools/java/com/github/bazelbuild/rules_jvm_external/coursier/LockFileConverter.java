@@ -20,6 +20,7 @@ import static java.nio.charset.StandardCharsets.UTF_8;
 import com.github.bazelbuild.rules_jvm_external.Coordinates;
 import com.github.bazelbuild.rules_jvm_external.resolver.Conflict;
 import com.github.bazelbuild.rules_jvm_external.resolver.DependencyInfo;
+import com.github.bazelbuild.rules_jvm_external.resolver.lockfile.DependencyIndex;
 import com.github.bazelbuild.rules_jvm_external.resolver.lockfile.V3LockFile;
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
@@ -53,10 +54,13 @@ public class LockFileConverter {
 
   private final Set<URI> repositories;
   private final Path unsortedJson;
+  private final Path cache;
 
   public static void main(String[] args) {
     Path unsortedJson = null;
     Path output = null;
+    Path cache = null;
+    Path dependencyIndexOutput = null;
 
     // Insertion order matters
     Set<URI> repositories = new LinkedHashSet<>();
@@ -68,9 +72,18 @@ public class LockFileConverter {
           unsortedJson = Paths.get(args[i]);
           break;
 
+        case "--cache":
+          cache = Paths.get(args[++i]);
+          break;
+
         case "--output":
           i++;
           output = Paths.get(args[i]);
+          break;
+
+        case "--dependency-index-output":
+          i++;
+          dependencyIndexOutput = Paths.get(args[i]);
           break;
 
         case "--repo":
@@ -96,27 +109,36 @@ public class LockFileConverter {
       System.exit(1);
     }
 
-    LockFileConverter converter = new LockFileConverter(repositories, unsortedJson);
+    LockFileConverter converter = new LockFileConverter(repositories, unsortedJson, cache);
     Set<DependencyInfo> infos = converter.getDependencies();
     Set<Conflict> conflicts = converter.getConflicts();
 
-    Map<String, Object> rendered = new V3LockFile(repositories, infos, conflicts, true).render();
+    Map<String, Object> rendered = new V3LockFile(repositories, infos, conflicts).render();
 
-    String converted =
-        new GsonBuilder().setPrettyPrinting().serializeNulls().create().toJson(rendered);
+    Gson gson = new GsonBuilder().setPrettyPrinting().serializeNulls().create();
+    String converted = gson.toJson(rendered);
 
-    if (output == null) {
-      System.out.println(converted);
-    } else {
-      try {
+    try {
+      if (output == null) {
+        System.out.println(converted);
+      } else {
         Files.write(output, converted.getBytes(UTF_8));
-      } catch (IOException e) {
-        throw new UncheckedIOException(e);
       }
+      if (dependencyIndexOutput != null) {
+        Files.writeString(
+            dependencyIndexOutput, gson.toJson(new DependencyIndex(infos).render()) + "\n", UTF_8);
+      }
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
     }
   }
 
   public LockFileConverter(Set<URI> repositories, Path unsortedJson) {
+    this(repositories, unsortedJson, null);
+  }
+
+  private LockFileConverter(Set<URI> repositories, Path unsortedJson, Path cache) {
+    this.cache = cache;
     this.repositories = Objects.requireNonNull(repositories);
     this.unsortedJson = Objects.requireNonNull(unsortedJson);
   }
@@ -142,6 +164,7 @@ public class LockFileConverter {
   public Set<DependencyInfo> getDependencies() {
     Map<String, Object> depTree = readDepTree();
     Map<Coordinates, Coordinates> mappings = deriveCoordinateMappings(depTree);
+    CoordinateResolver coordinateResolver = new CoordinateResolver(repositories, cache, mappings);
 
     Set<DependencyInfo> toReturn =
         new TreeSet<>(Comparator.comparing(DependencyInfo::getCoordinates));
@@ -187,7 +210,7 @@ public class LockFileConverter {
         directDeps =
             depCoords.stream()
                 .map(Coordinates::new)
-                .map(c -> mappings.getOrDefault(c, c))
+                .map(coordinateResolver::resolve)
                 .collect(Collectors.toCollection(TreeSet::new));
       }
 
@@ -198,6 +221,10 @@ public class LockFileConverter {
         Collection<String> depPackages = (Collection<String>) rawPackages;
         packages = new TreeSet<>(depPackages);
       }
+
+      @SuppressWarnings("unchecked")
+      Collection<String> classes =
+          (Collection<String>) coursierDep.getOrDefault("classes", Collections.emptySet());
 
       SortedMap<String, SortedSet<String>> services = new TreeMap<>();
       Object rawServices = coursierDep.get("services");
@@ -213,7 +240,7 @@ public class LockFileConverter {
               Optional.ofNullable((String) coursierDep.get("sha256")),
               directDeps,
               packages,
-              Set.of(),
+              new TreeSet<>(classes),
               services));
     }
 
