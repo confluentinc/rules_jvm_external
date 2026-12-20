@@ -135,8 +135,8 @@ http_file(
 
 http_file(
     name = "buildifier-macos-x86_64",
-    sha256 = "687c49c318fb655970cf716eed3c7bfc9caeea4f2931a2fd36593c458de0c537",
-    urls = ["https://github.com/bazelbuild/buildtools/releases/download/v7.1.2/buildifier-darwin-amd64"],
+    sha256 = "3a1d2225c7f7c98a0056b854b6bb7dd284d26dc100f49ccdbbc3a68365fcf38c",
+    urls = ["https://github.com/bazelbuild/buildtools/releases/download/v10.3.0/buildifier-darwin-amd64"],
 )
 
 ############# Dev dependencies below here
